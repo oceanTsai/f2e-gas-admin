@@ -49,6 +49,7 @@ const PSB_ITEM_COLS = [
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('規格小幫手')
     .addItem('手動更新', 'startManualExport')
+    .addItem('重算月報', 'refreshReport')
     .addItem('設定每月自動更新（每月 1 號 09:00）', 'installMonthlyTrigger')
     .addToUi();
 }
@@ -98,6 +99,7 @@ function pollExport() {
     const prevUntil = props.getProperty('psb_last_until');
     if (!prevUntil || Date.parse(pending.until) > Date.parse(prevUntil)) props.setProperty('psb_last_until', pending.until);
     props.deleteProperty('psb_pending');
+    _psbRefreshReport_();  // 輔助欄整欄重算：新進來的留言會改變前面那次檢查的標記
     const s = result.summary || {};
     const skipped = (s.skipped || []).concat((s.invalid ? ['代碼無效 ' + s.invalid + ' 筆（見 Actions 的 result.json）'] : []));
     _psbStatus_({

@@ -46,7 +46,7 @@ f2e-gas-admin/
 |---|---|---|
 | `slackBotProxy` | Slack Event Subscription 接收與 app_mention 路由 | GAS Web App，對外 `/exec` |
 | `googleDriveHtmlPreviewer` | 用 GitHub API 從 `feature/<JIRA_ID>` 分支讀 `workspace/ra_outputs/html/<檔名>`，渲染成網頁；並提供補問清單的「送出答案」 | GAS Web App，`?p=<JIRA_ID>/<檔名>`；部署為「網域內使用者」可看（任何同事拿到網址都看得到），要收窄用 `ALLOWED_VIEWERS`。檔案沒推上分支或分支被刪 → 「找不到這個頁面」 |
-| `psbUsageSheet` | 規格小幫手使用紀錄試算表：觸發 augma 的 `psb-usage-export` workflow、下載結果、以代碼去重寫入「事件／題目／狀態」三張表 | **容器綁定**在試算表上（不是 Web App、沒有 doPost）；選單「規格小幫手 → 手動更新」，另可設每月 1 號 09:00 自動更新。設定步驟見下方〈psbUsageSheet 初次設定〉 |
+| `psbUsageSheet` | 規格小幫手使用紀錄試算表：觸發 augma 的 `psb-usage-export` workflow、下載結果、以代碼去重寫入「事件／題目／狀態」三張表 | **容器綁定**在試算表上（不是 Web App、沒有 doPost）；選單「規格小幫手 → 手動更新」，另可設每月 1 號 09:00 自動更新；每次寫完自動重算「月報」（給主管匯報，比例都是分子÷分母的公式，輔助欄由程式算在原始表右側）。設定步驟見下方〈psbUsageSheet 初次設定〉 |
 | `googleDriveHtmlUploader` | **已退役**——HTML 不再上傳，改由 augma 推上分支、previewer 直接讀 | 程式碼保留待刪 |
 | _（待補）_ | | |
 

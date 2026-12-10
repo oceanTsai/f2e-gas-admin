@@ -3551,19 +3551,38 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
   // 假的試算表：一張表＝二維陣列
   function fakeSpreadsheet() {
     const sheets = {};
+    function a1(ref) {
+      const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ref);
+      const col = l => l.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+      const r = +m[2], c = col(m[1]);
+      return [r, c, m[4] ? +m[4] - r + 1 : 1, m[3] ? col(m[3]) - c + 1 : 1];
+    }
     function mkSheet(name) {
       const rows = [];
+      const formulas = {};
       const sh = {
-        _rows: rows, frozen: 0,
+        _rows: rows, _formulas: formulas, frozen: 0,
+        getName: () => name,
         getLastRow: () => rows.length,
         appendRow: r => rows.push(r.slice()),
         setFrozenRows: n => { sh.frozen = n; },
-        getRange: (r, c, nr, nc) => ({
-          getValues: () => rows.slice(r - 1, r - 1 + (nr || 1)).map(x => x.slice(c - 1, c - 1 + (nc || 1))),
-          setValues: v => v.forEach((x, i) => { rows[r - 1 + i] = (rows[r - 1 + i] || []).slice(0, c - 1).concat(x); }),
-          setValue: v => { rows[r - 1] = rows[r - 1] || []; rows[r - 1][c - 1] = v; },
-          setNumberFormat: () => {},
-        }),
+        getRange: (r, c, nr, nc) => {
+          if (typeof r === 'string') [r, c, nr, nc] = a1(r);
+          nr = nr || 1; nc = nc || 1;
+          const put = (i, j, v) => { while (rows.length < r + i) rows.push([]); rows[r - 1 + i][c - 1 + j] = v; };
+          return {
+            getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => {
+              const v = (rows[r - 1 + i] || [])[c - 1 + j]; return v === undefined ? '' : v; })),
+            getValue: () => { const v = (rows[r - 1] || [])[c - 1]; return v === undefined ? '' : v; },
+            setValues: v => v.forEach((x, i) => x.forEach((y, j) => put(i, j, y))),
+            setValue: v => put(0, 0, v),
+            setFormula: f => { formulas[r + ',' + c] = f; put(0, 0, ''); },
+            setFormulas: v => v.forEach((x, i) => x.forEach((y, j) => { formulas[(r + i) + ',' + (c + j)] = y; })),
+            setNumberFormat: () => {},
+            getSheet: () => sh,
+            getA1Notation: () => String.fromCharCode(64 + c) + r,
+          };
+        },
       };
       return sh;
     }
@@ -3579,6 +3598,7 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
     const p = n => String(n).padStart(2, '0');
     if (pat === 'yyyy') return String(t.getUTCFullYear());
     if (pat === 'M') return String(t.getUTCMonth() + 1);
+    if (pat === 'yyyy-MM-dd') return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate());
     if (pat === 'HH:mm') return p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
     if (pat === 'yyyy-MM-dd HH:mm') return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
     return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + 'T' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes()) + '+08:00';
@@ -3611,7 +3631,8 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
       UrlFetchApp: { fetch: (url, opt) => { fetched.push({ url, opt: opt || {} }); return handlers(url, opt || {}); } },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'psbUsageSheet/psbUsageSheet.js'), 'utf8'), sandbox);
+    vm.runInContext(['psbUsageSheet/psbUsageSheet.js', 'psbUsageSheet/report.js']
+      .map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join(String.fromCharCode(10)), sandbox);
     return { sandbox, props, triggers, ss, fetched };
   }
   const resp = (code, body, headers) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body || {}),
@@ -3717,6 +3738,48 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
     vm.runInContext('pollExport()', t.sandbox);
     assert.ok(status(t.ss)['目前狀態'].indexOf('超過 30 分鐘') >= 0);
     ok('run 還沒出現就繼續等；超過 30 分鐘判定失敗');
+  }
+
+  // ⑦ 月報輔助欄：之後有改規格、重檢首次／減少、排除
+  {
+    const { sandbox } = load(() => resp(500));
+    const COLS = vm.runInContext('PSB_EVENT_COLS.map(c => c[1])', sandbox);
+    const row = o => COLS.map(k => (k in o ? o[k] : ''));
+    const ev = [
+      row({ code: 'c1', date: '2026-12-01', time: '', act: '檢查完', sid: 's1', source: 'T1', title: '正式單', must: 3 }),
+      row({ code: 'c2', date: '2026-12-01', time: '2026-12-01 15:00 +08:00', act: '留言到Jira', sid: 's1', source: 'T1', title: '正式單', must: 3 }),
+      row({ code: 'c3', date: new Date('2026-12-05T02:00:00Z'), time: '', act: '檢查完', sid: 's2', source: 'T1', title: '正式單', must: 1 }),
+      row({ code: 'c4', date: '2026-11-30', time: '', act: '檢查完', sid: 's3', source: 'T2', title: '[AI測試用] x', must: 2 }),
+      row({ code: 'c5', date: '2027-01-02', time: '', act: '檢查完', sid: 's4', source: 'T1', title: '正式單', must: 4 }),
+    ];
+    const it = [['c2', 1, '2026-12-01', 3, '開工前要確認', 'A', ''], ['c9', 1, '2026-11-30', 1, '小提醒', 'B', '']];
+    sandbox.__in = { ev, it };
+    const h = JSON.parse(JSON.stringify(vm.runInContext('_psbHelpers_(__in.ev, __in.it, ["AI測試用"])', sandbox)));
+    assert.deepStrictEqual(h.ev[0], ['2026-12', false, true, '', ''], '檢查 s1 之後有留言 → 有改規格');
+    assert.deepStrictEqual(h.ev[1], ['2026-12', false, '', '', ''], '非檢查列不標');
+    assert.deepStrictEqual(h.ev[2], ['2026-12', false, false, '', ''], 'Date 型別的日期也要算出月份；不是最後一次不記重檢');
+    assert.deepStrictEqual(h.ev[3], ['2026-11', true, false, '', ''], '標題含排除字 → 排除');
+    assert.deepStrictEqual(h.ev[4], ['2027-01', false, false, 3, -1], 'T1 檢查 3 次：記在最後一次，首次 3、減少 3-4=-1');
+    assert.deepStrictEqual(h.it, [['2026-12', false], ['2026-11', false]]);
+    ok('月報輔助欄：有改規格看檢查編號、重檢記在最後一次、排除看標題');
+  }
+
+  // ⑧ 月報公式：比例＝分子÷分母、條件含排除
+  {
+    const t = load(() => resp(500));
+    const rp = vm.runInContext('_psbCreateReport_(SpreadsheetApp.getActive())', t.sandbox);
+    vm.runInContext('_psbWriteReportFormulas_(SpreadsheetApp.getActive().getSheetByName("月報"))', t.sandbox);
+    const f = rp._formulas;
+    assert.strictEqual(rp._rows[4][0], '月份');
+    assert.strictEqual(rp._rows[1][1], 'AI測試用,工程試驗', '預設排除測試資料');
+    assert.ok(f['6,1'].indexOf("FILTER('事件'!$W2:$W") >= 0 && f['6,1'].indexOf("'事件'!$X2:$X=FALSE") >= 0, f['6,1']);
+    assert.strictEqual(f['6,3'], `=IF($A6="","",COUNTIFS('事件'!$W:$W,$A6,'事件'!$X:$X,FALSE,'事件'!$D:$D,"檢查完"))`);
+    assert.strictEqual(f['6,5'], `=IF($A6="","",COUNTIFS('事件'!$W:$W,$A6,'事件'!$X:$X,FALSE,'事件'!$D:$D,"檢查完",'事件'!$Y:$Y,TRUE))`);
+    assert.strictEqual(f['6,6'], '=IF($A6="","",IF(C6=0,"",E6/C6))', '有改規格比例＝E/C');
+    assert.strictEqual(f['6,8'], `=IF($A6="","",SUMIFS('事件'!$Z:$Z,'事件'!$W:$W,$A6,'事件'!$X:$X,FALSE))`);
+    assert.strictEqual(f['6,10'], '=IF($A6="","",IF(H6=0,"",I6/H6))', '必答題減少比例＝I/H');
+    assert.strictEqual(f['7,11'], `=IF($A7="","",COUNTIFS('題目'!$H:$H,$A7,'題目'!$I:$I,FALSE))`);
+    ok('月報公式：比例用分子÷分母、條件含排除、欄位字母對得上輔助欄');
   }
 }
 
