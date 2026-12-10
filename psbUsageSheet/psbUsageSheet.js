@@ -90,7 +90,7 @@ function pollExport() {
     if (run.conclusion !== 'success') { _psbFail_('Actions 執行失敗（' + run.conclusion + '）：' + run.html_url); return; }
 
     const result = _psbDownloadResult_(run.id, pending.request_id);
-    const writtenAt = _psbIso_(new Date());
+    const writtenAt = _psbShow_(new Date());
     const ne = _psbAppend_(PSB_SHEET.events, PSB_EVENT_COLS, result.events || [], ['code'], writtenAt);
     const ni = _psbAppend_(PSB_SHEET.items, PSB_ITEM_COLS, result.items || [], ['code', 'idx'], writtenAt);
 
@@ -277,4 +277,6 @@ function _psbStopPolling_() {
 }
 
 function _psbIso_(d) { return Utilities.formatDate(d, PSB_TZ, "yyyy-MM-dd'T'HH:mmXXX"); }
+// 給人看的時間，跟 result.json 的「時間」欄同一種寫法（_psbIso_ 是送給 workflow 的 ISO 格式）
+function _psbShow_(d) { return Utilities.formatDate(d, PSB_TZ, 'yyyy-MM-dd HH:mm') + ' +08:00'; }
 function _psbHm_(d) { return Utilities.formatDate(d, PSB_TZ, 'HH:mm'); }

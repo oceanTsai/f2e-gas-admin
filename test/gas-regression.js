@@ -3580,6 +3580,7 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
     if (pat === 'yyyy') return String(t.getUTCFullYear());
     if (pat === 'M') return String(t.getUTCMonth() + 1);
     if (pat === 'HH:mm') return p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+    if (pat === 'yyyy-MM-dd HH:mm') return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
     return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + 'T' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes()) + '+08:00';
   }
   function load(handlers) {
