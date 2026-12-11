@@ -51,7 +51,6 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('規格小幫手')
     .addItem('手動更新', 'startManualExport')
     .addItem('重算月報', 'refreshReport')
-    .addItem('設定每月自動更新（每月 1 號 09:00）', 'installMonthlyTrigger')
     .addToUi();
 }
 
@@ -65,6 +64,10 @@ function monthlyExport() {
   _psbStart_('monthly', new Date());
 }
 
+/**
+ * 不放在選單：每月更新設一次就好，放在選單容易被誤按或以為能選時間。
+ * 要開啟時到 Apps Script 編輯器選這個函式按「執行」；之後改時間到「觸發條件」頁。
+ */
 function installMonthlyTrigger() {
   ScriptApp.getProjectTriggers()
     .filter(function (t) { return t.getHandlerFunction() === 'monthlyExport'; })
