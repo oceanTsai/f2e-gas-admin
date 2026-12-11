@@ -18,7 +18,7 @@
  *   psb_pending       （程式自己寫）進行中的那一次：{request_id, mode, since, until, startedAt}
  *   psb_last_until    （程式自己寫）上次成功擷取到哪個時間點；手動更新從這裡接著撈
  *
- * ⚠️ 每月觸發器以「建立它的人」的身分執行，那個帳號停用觸發器就停。「狀態」表會記建立者。
+ * ⚠️ 每月觸發器以「建立它的人」的身分執行，那個帳號停用觸發器就停；建立者看 Apps Script 的「觸發條件」頁。
  */
 
 const PSB_REPO = '104corp/104.vip.f2e.augma';
@@ -70,9 +70,8 @@ function installMonthlyTrigger() {
     .filter(function (t) { return t.getHandlerFunction() === 'monthlyExport'; })
     .forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('monthlyExport').timeBased().onMonthDay(1).atHour(9).inTimezone(PSB_TZ).create();
-  _psbStatus_({ '每月自動更新': '每月 1 號 09:00 執行（撈上個月整月）；要改時間請到 擴充功能 → Apps Script → 觸發條件。建立者：' +
-    Session.getEffectiveUser().getEmail() });
-  SpreadsheetApp.getActive().toast('已設定每月 1 號 09:00 自動更新', '規格小幫手', 8);
+  // 不寫進「狀態」表：寫在那裡看起來像可以改的設定欄。要改時間請到 Apps Script 的「觸發條件」
+  SpreadsheetApp.getActive().toast('已設定每月 1 號 09:00 自動更新（撈上個月整月）。要改時間請到 擴充功能 → Apps Script → 觸發條件', '規格小幫手', 10);
 }
 
 /** 每分鐘觸發器的 handler：查 run 狀態，跑完就寫表。 */
