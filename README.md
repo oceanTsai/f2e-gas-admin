@@ -46,6 +46,7 @@ f2e-gas-admin/
 |---|---|---|
 | `slackBotProxy` | Slack Event Subscription 接收與 app_mention 路由 | GAS Web App，對外 `/exec` |
 | `googleDriveHtmlPreviewer` | 用 GitHub API 從 `feature/<JIRA_ID>` 分支讀 `workspace/ra_outputs/html/<檔名>`，渲染成網頁；並提供補問清單的「送出答案」 | GAS Web App，`?p=<JIRA_ID>/<檔名>`；部署為「網域內使用者」可看（任何同事拿到網址都看得到），要收窄用 `ALLOWED_VIEWERS`。檔案沒推上分支或分支被刪 → 「找不到這個頁面」 |
+| `psbUsageSheet` | 規格小幫手使用紀錄試算表：觸發 augma 的 `psb-usage-export` workflow、下載結果、以代碼去重寫入「事件／題目／狀態」三張表 | **容器綁定**在試算表上（不是 Web App、沒有 doPost）；選單「規格小幫手 → 手動更新」「重算月報」，另可設每月 1 號 09:00 自動更新（不在選單，見下方設定步驟）；每次寫完自動重算「月報」（給主管匯報，比例都是分子÷分母的公式，輔助欄由程式算在原始表右側）。設定步驟見下方〈psbUsageSheet 初次設定〉 |
 | `googleDriveHtmlUploader` | **已退役**——HTML 不再上傳，改由 augma 推上分支、previewer 直接讀 | 程式碼保留待刪 |
 | _（待補）_ | | |
 
@@ -55,6 +56,7 @@ f2e-gas-admin/
 |---|---|---|
 | `slackBotProxy` | `SLACK_TOKEN` / `GITHUB_TOKEN` / `NOTIFY_KEY` / `CHAT_PROVIDER` | 見 `core/diagnose.js` |
 | `slackBotProxy` | `SHADOW_LLM`（`openai`／`gemini`，預設 `openai`）＋對應的 `OPENAI_API_KEY`／`GEMINI_API_KEY` | 意圖影子分類：只觀察、不接執行。**沒設當前 provider 的金鑰就是關閉**，不會有第二個開關。見 `core/llm/index.js`、`core/classifiers/shadowIntent.js` |
+| `psbUsageSheet` | `PSB_GITHUB_TOKEN` | fine-grained token，只限 `104corp/104.vip.f2e.augma`：Contents 讀寫（`repository_dispatch` 的硬性要求）＋ Actions 唯讀（查 run、下載 artifact）。不要跟其他專案共用 |
 | `googleDriveHtmlPreviewer` | `GITHUB_TOKEN` | 對 augma 發 `repository_dispatch`（補問清單的「送出答案」） |
 | `googleDriveHtmlPreviewer` | `GITHUB_READ_TOKEN`（選用） | 讀 `feature/<JIRA_ID>` 分支上的 HTML；建議只開 Contents: read；未設則沿用 `GITHUB_TOKEN` |
 | `googleDriveHtmlPreviewer` | `ALLOWED_VIEWERS`（選用） | 收窄可檢視者名單；未設則網域內使用者皆可看 |
@@ -92,6 +94,18 @@ f2e-gas-admin/
 > ⚠️ `submitChecklistAnswers` 引入 `UrlFetchApp`，previewer 因此多要一個
 > `script.external_request` 權限。部署是 `executeAs: USER_ACCESSING`，所以
 > **既有使用者下次開啟頁面時會被要求重新授權一次**——這是預期內的一次性摩擦。
+
+
+### psbUsageSheet 初次設定
+
+1. 打開試算表 →「擴充功能 → Apps Script」，建立綁定在這份試算表上的指令碼專案（要用**公司帳號**；試算表建議放在共用雲端硬碟）。
+2. 在 Apps Script 的「專案設定」複製 Script ID，建立 `psbUsageSheet/.clasp.json`（格式同其他專案，`rootDir` 為 `.`），然後在 `psbUsageSheet/` 底下 `clasp push`。
+3. 「專案設定 → 指令碼屬性」加上 `PSB_GITHUB_TOKEN`。
+4. 回到試算表重新整理，選單「規格小幫手 → 手動更新」。第一次會要求授權（讀寫這份試算表、對外連線、管理觸發器）。
+5. 要每月自動跑：在 Apps Script 編輯器的函式選單選 `installMonthlyTrigger` 按「執行」（刻意不放在試算表選單）。⚠️ 觸發器以**按下這個選項的人**的身分執行，那個帳號停用就會停。建立者與時間看「擴充功能 → Apps Script → 觸發條件」，要改時間也在那裡改（選單會蓋回每月 1 號 09:00）。
+
+> 撈資料與解碼在 augma 的 `.claude/skills/external/tools/psb_export.py`（由 `.github/workflows/psb-usage-export.yml` 執行）。
+> 為什麼不是 Actions 把結果推過來：公司 GWS 的 GAS 不能讓未登入的呼叫進來，所以一律由這支 GAS 主動去拿。
 
 ---
 

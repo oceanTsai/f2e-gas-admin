@@ -118,6 +118,9 @@ console.log('[0] GAS 全域 scope — 專案內所有檔案能否共存');
     'OPENAI_API_KEY',     // 兩支 LLM provider 的金鑰。只給影子分類用（不接執行），
     'GEMINI_API_KEY',     // 沒設就是「這個 provider 關閉」，不會有第二個開關。
                           // 見 core/classifiers/shadowIntent.js 檔頭的資料外流說明
+    'PSB_GITHUB_TOKEN',   // psbUsageSheet：發 dispatch、查 run、下載 artifact（只限 augma）
+    'psb_pending',        // psbUsageSheet：進行中的那一次（程式自己寫）
+    'psb_last_until',     // psbUsageSheet：上次成功擷取到哪個時間點（程式自己寫）
     'llm_shadow_log'      // 影子分類的滾動記錄。鍵名**不含 provider 名稱**是刻意的：
                           // 換一家模型不該換一個鍵，否則比較兩家就要分兩次撈。
                           // 見 core/intent.js 的 SHADOW_LOG_KEY
@@ -126,7 +129,7 @@ console.log('[0] GAS 全域 scope — 專案內所有檔案能否共存');
   ];
   const badProps = [];
 
-  for (const proj of ['slackBotProxy', 'messageDispatch', 'googleDriveHtmlPreviewer']) {
+  for (const proj of ['slackBotProxy', 'messageDispatch', 'googleDriveHtmlPreviewer', 'psbUsageSheet']) {
     const files = [];
     (function walk(d) {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -3539,5 +3542,246 @@ console.log('\n[14] slackBotProxy — 影子分類的掛載（runShadowIntent_�
   }
 }
 
+
+console.log();
+console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
+// ══════════════════════════════════════════════════════════════════
+{
+  const vm = require('vm');
+  // 假的試算表：一張表＝二維陣列
+  function fakeSpreadsheet() {
+    const sheets = {};
+    function a1(ref) {
+      const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ref);
+      const col = l => l.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+      const r = +m[2], c = col(m[1]);
+      return [r, c, m[4] ? +m[4] - r + 1 : 1, m[3] ? col(m[3]) - c + 1 : 1];
+    }
+    function mkSheet(name) {
+      const rows = [];
+      const formulas = {};
+      const sh = {
+        _rows: rows, _formulas: formulas, frozen: 0,
+        getName: () => name,
+        getLastRow: () => rows.length,
+        appendRow: r => rows.push(r.slice()),
+        setFrozenRows: n => { sh.frozen = n; },
+        getRange: (r, c, nr, nc) => {
+          if (typeof r === 'string') [r, c, nr, nc] = a1(r);
+          nr = nr || 1; nc = nc || 1;
+          const put = (i, j, v) => { while (rows.length < r + i) rows.push([]); rows[r - 1 + i][c - 1 + j] = v; };
+          return {
+            getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => {
+              const v = (rows[r - 1 + i] || [])[c - 1 + j]; return v === undefined ? '' : v; })),
+            getValue: () => { const v = (rows[r - 1] || [])[c - 1]; return v === undefined ? '' : v; },
+            setValues: v => v.forEach((x, i) => x.forEach((y, j) => put(i, j, y))),
+            setValue: v => put(0, 0, v),
+            setFormula: f => { formulas[r + ',' + c] = f; put(0, 0, ''); },
+            setFormulas: v => v.forEach((x, i) => x.forEach((y, j) => { formulas[(r + i) + ',' + (c + j)] = y; })),
+            setNumberFormat: () => {},
+            getSheet: () => sh,
+            getA1Notation: () => String.fromCharCode(64 + c) + r,
+          };
+        },
+      };
+      return sh;
+    }
+    return {
+      sheets,
+      getSheetByName: n => sheets[n] || null,
+      insertSheet: n => (sheets[n] = mkSheet(n)),
+      toast: () => {},
+    };
+  }
+  function fmtTaipei(d, tz, pat) {
+    const t = new Date(d.getTime() + 8 * 3600e3);
+    const p = n => String(n).padStart(2, '0');
+    if (pat === 'yyyy') return String(t.getUTCFullYear());
+    if (pat === 'M') return String(t.getUTCMonth() + 1);
+    if (pat === 'yyyy-MM-dd') return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate());
+    if (pat === 'HH:mm') return p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+    if (pat === 'yyyy-MM-dd HH:mm') return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+    return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + 'T' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes()) + '+08:00';
+  }
+  function load(handlers) {
+    const props = new Map([['PSB_GITHUB_TOKEN', 'tok']]);
+    const triggers = [];
+    const ss = fakeSpreadsheet();
+    const fetched = [];
+    const sandbox = {
+      console,
+      PropertiesService: { getScriptProperties: () => ({
+        getProperty: k => (props.has(k) ? props.get(k) : null),
+        setProperty: (k, v) => props.set(k, String(v)),
+        deleteProperty: k => props.delete(k),
+      })},
+      LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+      SpreadsheetApp: { getActive: () => ss },
+      Session: { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) },
+      ScriptApp: {
+        getProjectTriggers: () => triggers.slice(),
+        deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
+        newTrigger: h => { const b = { timeBased: () => b, everyMinutes: () => b, onMonthDay: () => b, atHour: () => b, inTimezone: () => b,
+          create: () => { triggers.push({ getHandlerFunction: () => h }); } }; return b; },
+      },
+      Utilities: {
+        formatDate: fmtTaipei, getUuid: () => 'abcdef12-3456-7890',
+        unzip: blob => blob._files,
+      },
+      UrlFetchApp: { fetch: (url, opt) => { fetched.push({ url, opt: opt || {} }); return handlers(url, opt || {}); } },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(['psbUsageSheet/psbUsageSheet.js', 'psbUsageSheet/report.js']
+      .map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join(String.fromCharCode(10)), sandbox);
+    return { sandbox, props, triggers, ss, fetched };
+  }
+  const resp = (code, body, headers) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body || {}),
+    getHeaders: () => headers || {}, getBlob: () => body });
+  const status = ss => Object.fromEntries((ss.sheets['狀態'] ? ss.sheets['狀態']._rows : []).map(r => [r[0], r[1]]));
+
+  // ① 每月區間：1 月要回到去年 12 月
+  {
+    const { sandbox } = load(() => resp(500));
+    const jan = vm.runInContext('_psbMonthRange_(new Date("2027-01-01T01:00:00Z"))', sandbox);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(jan)), { since: '2026-12-01T00:00+08:00', until: '2027-01-01T00:00+08:00' });
+    // UTC 11/30 17:00 = 台灣 12/01 01:00 → 上個月是 11 月
+    const dec = vm.runInContext('_psbMonthRange_(new Date("2026-11-30T17:00:00Z"))', sandbox);
+    assert.strictEqual(dec.since, '2026-11-01T00:00+08:00');
+    ok('每月區間以台灣時間計算，跨年正確');
+  }
+
+  // ② 手動更新：第一次從 PSB_FIRST_SINCE 撈；進行中再按不重複觸發
+  {
+    const t = load((url, opt) => (url.endsWith('/dispatches') ? resp(204) : resp(500)));
+    vm.runInContext('startManualExport()', t.sandbox);
+    const d = t.fetched.filter(f => f.url.endsWith('/dispatches'));
+    assert.strictEqual(d.length, 1);
+    const body = JSON.parse(d[0].opt.payload);
+    assert.strictEqual(body.event_type, 'psb-usage-export');
+    assert.strictEqual(body.client_payload.since, '2026-12-01T00:00+08:00');
+    assert.ok(/^manual-[0-9a-f]{12}$/.test(body.client_payload.request_id), body.client_payload.request_id);
+    assert.ok(t.props.get('psb_pending'), '要記下進行中的那一次');
+    assert.strictEqual(t.triggers.filter(x => x.getHandlerFunction() === 'pollExport').length, 1, '要排每分鐘的檢查');
+    assert.ok(status(t.ss)['目前狀態'].indexOf('更新中') === 0);
+    assert.strictEqual(t.ss.sheets['狀態']._rows[0][0], '此表由程式自動寫入，手動修改不會生效', '狀態表第一列是唯讀說明');
+    const msg = vm.runInContext('_psbStart_("manual", new Date())', t.sandbox);
+    assert.ok(msg.indexOf('已經在更新中') === 0, msg);
+    assert.strictEqual(t.fetched.filter(f => f.url.endsWith('/dispatches')).length, 1, '進行中不可再 dispatch');
+    ok('手動更新送出 dispatch、記 pending、排檢查；進行中再按不重複觸發');
+  }
+
+  // ③ token 錯 → 狀態寫失敗原因，不留 pending
+  {
+    const t = load(() => resp(401));
+    vm.runInContext('startManualExport()', t.sandbox);
+    assert.ok(status(t.ss)['目前狀態'].indexOf('PSB_GITHUB_TOKEN 無效') >= 0, status(t.ss)['目前狀態']);
+    assert.ok(!t.props.get('psb_pending'));
+    ok('dispatch 401 → 狀態寫明 token 問題，不留 pending');
+  }
+
+  // ④ 輪詢成功：找 run → artifact → 302 轉址下載（不帶 token）→ 去重寫表 → 收尾
+  {
+    const result = { summary: { since: 'S', until: 'U', skipped: ['Confluence 未撈（帳號沒有 Confluence 權限）'], invalid: 0 },
+      events: [{ code: 'psb·A', date: '2026-12-01', time: '', act: '檢查完', sid: '0e12', must: 1 },
+               { code: 'psb·B', date: '2026-12-02', time: '2026-12-02 10:00 +08:00', act: '留言到Jira', sid: 'ab12', must: 2 }],
+      items: [{ code: 'psb·B', idx: 1, date: '2026-12-02', rule: 3, level: '開工前要確認', choice: 'A' }] };
+    const zip = { _files: [{ getName: () => 'result.json', getDataAsString: () => JSON.stringify(result) }], setContentType() { return this; } };
+    const t = load((url, opt) => {
+      if (url.indexOf('/runs?') >= 0) return resp(200, { workflow_runs: [
+        { id: 9, display_title: 'psb-usage-export manual-x', status: 'completed', conclusion: 'success', html_url: 'https://gh/run/9' }] });
+      if (url.endsWith('/runs/9/artifacts')) return resp(200, { artifacts: [{ id: 77, name: 'psb-usage-manual-x' }] });
+      if (url.endsWith('/artifacts/77/zip')) return resp(302, null, { Location: 'https://blob.example/signed' });
+      if (url === 'https://blob.example/signed') return resp(200, zip);
+      return resp(500);
+    });
+    t.props.set('psb_pending', JSON.stringify({ request_id: 'manual-x', mode: 'manual', since: '2026-12-01T00:00+08:00', until: '2026-12-10T14:00+08:00', startedAt: Date.now() }));
+    t.props.set('psb_last_until', '2026-12-01T00:00+08:00');
+    // 事件表已經有 psb·A（上次寫過）
+    const ev = t.ss.insertSheet('事件'); ev.appendRow(['代碼']); ev._rows[1] = ['psb·A'];
+    vm.runInContext('_psbStartPolling_(); pollExport()', t.sandbox);
+
+    const evRows = t.ss.sheets['事件']._rows;
+    assert.strictEqual(evRows.length, 3, '只新增 psb·B（psb·A 已存在）');
+    assert.strictEqual(evRows[2][0], 'psb·B');
+    assert.strictEqual(t.ss.sheets['題目']._rows.length, 2, '題目表：表頭＋1 列');
+    const zipCall = t.fetched.filter(f => f.url.endsWith('/zip'))[0];
+    assert.strictEqual(zipCall.opt.followRedirects, false, 'artifact 下載要自己處理轉址');
+    const signed = t.fetched.filter(f => f.url === 'https://blob.example/signed')[0];
+    assert.ok(!(signed.opt.headers && signed.opt.headers.Authorization), '轉址目標不可帶 GitHub token');
+    const st = status(t.ss);
+    assert.strictEqual(st['目前狀態'], '完成');
+    assert.ok(st['最後成功更新'].indexOf('新增 1 筆事件、1 筆題目') >= 0, st['最後成功更新']);
+    assert.ok(st['略過'].indexOf('Confluence 未撈') >= 0);
+    assert.ok(!t.props.get('psb_pending'));
+    assert.strictEqual(t.props.get('psb_last_until'), '2026-12-10T14:00+08:00');
+    assert.strictEqual(t.triggers.length, 0, '寫完要刪掉每分鐘的檢查');
+    ok('輪詢成功：轉址下載不帶 token、以代碼去重、更新狀態、刪掉檢查觸發器');
+  }
+
+  // ⑤ run 失敗 → 狀態附 run 連結；last_until 不前進
+  {
+    const t = load(url => (url.indexOf('/runs?') >= 0 ? resp(200, { workflow_runs: [
+      { id: 9, display_title: 'psb-usage-export monthly-y', status: 'completed', conclusion: 'failure', html_url: 'https://gh/run/9' }] }) : resp(500)));
+    t.props.set('psb_pending', JSON.stringify({ request_id: 'monthly-y', since: 'a', until: '2026-12-01T00:00+08:00', startedAt: Date.now() }));
+    vm.runInContext('pollExport()', t.sandbox);
+    assert.ok(status(t.ss)['目前狀態'].indexOf('https://gh/run/9') >= 0);
+    assert.ok(!t.props.get('psb_last_until'));
+    ok('Actions 失敗 → 狀態附 run 連結，擷取時間點不前進');
+  }
+
+  // ⑥ 還在跑 → 什麼都不做；超過 30 分鐘 → 失敗
+  {
+    const t = load(url => (url.indexOf('/runs?') >= 0 ? resp(200, { workflow_runs: [] }) : resp(500)));
+    t.props.set('psb_pending', JSON.stringify({ request_id: 'manual-z', since: 'a', until: 'b', startedAt: Date.now() }));
+    vm.runInContext('pollExport()', t.sandbox);
+    assert.ok(t.props.get('psb_pending'), '還沒找到 run 時繼續等');
+    t.props.set('psb_pending', JSON.stringify({ request_id: 'manual-z', since: 'a', until: 'b', startedAt: Date.now() - 31 * 60000 }));
+    vm.runInContext('pollExport()', t.sandbox);
+    assert.ok(status(t.ss)['目前狀態'].indexOf('超過 30 分鐘') >= 0);
+    ok('run 還沒出現就繼續等；超過 30 分鐘判定失敗');
+  }
+
+  // ⑦ 月報輔助欄：之後有改規格、重檢首次／減少、排除
+  {
+    const { sandbox } = load(() => resp(500));
+    const COLS = vm.runInContext('PSB_EVENT_COLS.map(c => c[1])', sandbox);
+    const row = o => COLS.map(k => (k in o ? o[k] : ''));
+    const ev = [
+      row({ code: 'c1', date: '2026-12-01', time: '', act: '檢查完', sid: 's1', source: 'T1', title: '正式單', must: 3 }),
+      row({ code: 'c2', date: '2026-12-01', time: '2026-12-01 15:00 +08:00', act: '留言到Jira', sid: 's1', source: 'T1', title: '正式單', must: 3 }),
+      row({ code: 'c3', date: new Date('2026-12-05T02:00:00Z'), time: '', act: '檢查完', sid: 's2', source: 'T1', title: '正式單', must: 1 }),
+      row({ code: 'c4', date: '2026-11-30', time: '', act: '檢查完', sid: 's3', source: 'T2', title: '[AI測試用] x', must: 2 }),
+      row({ code: 'c5', date: '2027-01-02', time: '', act: '檢查完', sid: 's4', source: 'T1', title: '正式單', must: 4 }),
+    ];
+    const it = [['c2', 1, '2026-12-01', 3, '開工前要確認', 'A', ''], ['c9', 1, '2026-11-30', 1, '小提醒', 'B', '']];
+    sandbox.__in = { ev, it };
+    const h = JSON.parse(JSON.stringify(vm.runInContext('_psbHelpers_(__in.ev, __in.it, ["AI測試用"])', sandbox)));
+    assert.deepStrictEqual(h.ev[0], ['2026-12', false, true, '', ''], '檢查 s1 之後有留言 → 有改規格');
+    assert.deepStrictEqual(h.ev[1], ['2026-12', false, '', '', ''], '非檢查列不標');
+    assert.deepStrictEqual(h.ev[2], ['2026-12', false, false, '', ''], 'Date 型別的日期也要算出月份；不是最後一次不記重檢');
+    assert.deepStrictEqual(h.ev[3], ['2026-11', true, false, '', ''], '標題含排除字 → 排除');
+    assert.deepStrictEqual(h.ev[4], ['2027-01', false, false, 3, -1], 'T1 檢查 3 次：記在最後一次，首次 3、減少 3-4=-1');
+    assert.deepStrictEqual(h.it, [['2026-12', false], ['2026-11', false]]);
+    ok('月報輔助欄：有改規格看檢查編號、重檢記在最後一次、排除看標題');
+  }
+
+  // ⑧ 月報公式：比例＝分子÷分母、條件含排除
+  {
+    const t = load(() => resp(500));
+    const rp = vm.runInContext('_psbCreateReport_(SpreadsheetApp.getActive())', t.sandbox);
+    vm.runInContext('_psbWriteReportFormulas_(SpreadsheetApp.getActive().getSheetByName("月報"))', t.sandbox);
+    const f = rp._formulas;
+    assert.strictEqual(rp._rows[4][0], '月份');
+    assert.strictEqual(rp._rows[1][1], 'AI測試用,工程試驗', '預設排除測試資料');
+    assert.ok(f['6,1'].indexOf("FILTER('事件'!$W2:$W") >= 0 && f['6,1'].indexOf("'事件'!$X2:$X=FALSE") >= 0, f['6,1']);
+    assert.strictEqual(f['6,3'], `=IF($A6="","",COUNTIFS('事件'!$W:$W,$A6,'事件'!$X:$X,FALSE,'事件'!$D:$D,"檢查完"))`);
+    assert.strictEqual(f['6,5'], `=IF($A6="","",COUNTIFS('事件'!$W:$W,$A6,'事件'!$X:$X,FALSE,'事件'!$D:$D,"檢查完",'事件'!$Y:$Y,TRUE))`);
+    assert.strictEqual(f['6,6'], '=IF($A6="","",IF(C6=0,"",E6/C6))', '有改規格比例＝E/C');
+    assert.strictEqual(f['6,8'], `=IF($A6="","",SUMIFS('事件'!$Z:$Z,'事件'!$W:$W,$A6,'事件'!$X:$X,FALSE))`);
+    assert.strictEqual(f['6,10'], '=IF($A6="","",IF(H6=0,"",I6/H6))', '必答題減少比例＝I/H');
+    assert.strictEqual(f['7,11'], `=IF($A7="","",COUNTIFS('題目'!$H:$H,$A7,'題目'!$I:$I,FALSE))`);
+    ok('月報公式：比例用分子÷分母、條件含排除、欄位字母對得上輔助欄');
+  }
+}
 
 console.log('\n✅ ' + passed + ' 項全部通過\n');
