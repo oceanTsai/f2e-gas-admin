@@ -3663,6 +3663,7 @@ console.log('[psb] psbUsageSheet — 觸發、輪詢、去重寫表');
     assert.ok(t.props.get('psb_pending'), '要記下進行中的那一次');
     assert.strictEqual(t.triggers.filter(x => x.getHandlerFunction() === 'pollExport').length, 1, '要排每分鐘的檢查');
     assert.ok(status(t.ss)['目前狀態'].indexOf('更新中') === 0);
+    assert.strictEqual(t.ss.sheets['狀態']._rows[0][0], '此表由程式自動寫入，手動修改不會生效', '狀態表第一列是唯讀說明');
     const msg = vm.runInContext('_psbStart_("manual", new Date())', t.sandbox);
     assert.ok(msg.indexOf('已經在更新中') === 0, msg);
     assert.strictEqual(t.fetched.filter(f => f.url.endsWith('/dispatches')).length, 1, '進行中不可再 dispatch');

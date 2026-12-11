@@ -28,6 +28,7 @@ const PSB_FIRST_SINCE = '2026-12-01T00:00+08:00';  // 第一次手動更新從�
 const PSB_TIMEOUT_MIN = 30;
 const PSB_TZ = 'Asia/Taipei';
 const PSB_SHEET = { events: '事件', items: '題目', status: '狀態' };
+const PSB_STATUS_NOTE = '此表由程式自動寫入，手動修改不會生效';
 
 // [欄位名, result.json 的 key]。改欄位只改這裡；既有表的表頭不會自動改名，要手動對齊。
 const PSB_EVENT_COLS = [
@@ -69,7 +70,8 @@ function installMonthlyTrigger() {
     .filter(function (t) { return t.getHandlerFunction() === 'monthlyExport'; })
     .forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('monthlyExport').timeBased().onMonthDay(1).atHour(9).inTimezone(PSB_TZ).create();
-  _psbStatus_({ '每月自動更新': '每月 1 號 09:00，建立者：' + Session.getEffectiveUser().getEmail() });
+  _psbStatus_({ '每月自動更新': '每月 1 號 09:00 執行（撈上個月整月）；要改時間請到 擴充功能 → Apps Script → 觸發條件。建立者：' +
+    Session.getEffectiveUser().getEmail() });
   SpreadsheetApp.getActive().toast('已設定每月 1 號 09:00 自動更新', '規格小幫手', 8);
 }
 
@@ -252,6 +254,8 @@ function _psbAppend_(name, cols, rows, keys, writtenAt) {
 function _psbStatus_(kv) {
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(PSB_SHEET.status) || ss.insertSheet(PSB_SHEET.status);
+  // 第一列固定是唯讀說明：這張表長得像設定表，但每一格都是程式寫的紀錄，改了不會生效
+  if (sh.getLastRow() === 0) sh.appendRow([PSB_STATUS_NOTE, '']);
   const last = sh.getLastRow();
   const vals = last ? sh.getRange(1, 1, last, 2).getValues() : [];
   Object.keys(kv).forEach(function (k) {
